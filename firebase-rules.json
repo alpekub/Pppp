@@ -5,7 +5,7 @@
     "sessions": {
       "$code": {
         ".read": "auth != null && $code.matches(/^[a-f0-9]{32}$/) && data.exists() && (data.child('owner').val() === auth.uid || data.child('controller').val() === auth.uid || data.child('join').val() === auth.uid)",
-        ".write": "auth != null && $code.matches(/^[a-f0-9]{32}$/) && ((!data.exists() && newData.child('owner').val() === auth.uid && newData.child('state').val() === 'waiting' && !newData.child('controller').exists() && !newData.child('join').exists() && !newData.child('command').exists() && !newData.child('locationRequest').exists() && !newData.child('location').exists()) || (data.child('owner').val() === auth.uid && !newData.exists()))",
+        ".write": "auth != null && $code.matches(/^[a-f0-9]{32}$/) && ((!data.exists() && newData.child('owner').val() === auth.uid && newData.child('state').val() === 'waiting' && !newData.child('controller').exists() && !newData.child('join').exists() && !newData.child('command').exists() && !newData.child('locationRequest').exists() && !newData.child('location').exists() && !newData.child('appReport').exists() && !newData.child('appCommand').exists() && !newData.child('appStatus').exists()) || (data.child('owner').val() === auth.uid && !newData.exists()))",
         "owner": {
           ".validate": "newData.isString() && (!data.exists() || data.val() === newData.val())"
         },
@@ -70,6 +70,76 @@
           },
           "at": {
             ".validate": "newData.isNumber()"
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
+        "appReport": {
+          ".write": "auth != null && root.child('sessions').child($code).child('owner').val() === auth.uid && (!newData.exists() || root.child('sessions').child($code).child('controller').exists())",
+          ".validate": "newData.hasChildren(['at','apps']) && newData.child('at').val() === now",
+          "at": {
+            ".validate": "newData.isNumber()"
+          },
+          "apps": {
+            "$key": {
+              ".validate": "$key.matches(/^[A-Za-z0-9_-]{1,350}$/) && newData.hasChildren(['packageName','label','wifi','mobile'])",
+              "packageName": {
+                ".validate": "newData.isString() && newData.val().length <= 250 && newData.val().matches(/^[A-Za-z0-9_.]+$/)"
+              },
+              "label": {
+                ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 250"
+              },
+              "wifi": {
+                ".validate": "newData.isNumber() && newData.val() >= -1 && newData.val() <= 1000000000000000"
+              },
+              "mobile": {
+                ".validate": "newData.isNumber() && newData.val() >= -1 && newData.val() <= 1000000000000000"
+              },
+              "$other": {
+                ".validate": false
+              }
+            }
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
+        "appCommand": {
+          ".write": "auth != null && root.child('sessions').child($code).child('controller').val() === auth.uid && root.child('sessions').child($code).child('state').val() === 'ready' && newData.exists() && root.child('sessions').child($code).child('appReport').child('apps').child(newData.child('key').val()).exists()",
+          ".validate": "newData.hasChildren(['id','key','at','block','seconds']) && newData.child('at').val() === now",
+          "id": {
+            ".validate": "newData.isString() && newData.val().length === 36"
+          },
+          "key": {
+            ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{1,350}$/)"
+          },
+          "at": {
+            ".validate": "newData.isNumber()"
+          },
+          "block": {
+            ".validate": "newData.isBoolean()"
+          },
+          "seconds": {
+            ".validate": "newData.val() === 60 || newData.val() === 180 || newData.val() === 300"
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
+        "appStatus": {
+          ".write": "auth != null && root.child('sessions').child($code).child('owner').val() === auth.uid",
+          ".validate": "newData.hasChildren(['id','result'])",
+          "id": {
+            ".validate": "newData.isString() && (newData.val().length === 0 || newData.val().length === 36)"
+          },
+          "result": {
+            ".validate": "newData.val() === 'ready' || newData.val() === 'rejected'"
+          },
+          "until": {
+            "$key": {
+              ".validate": "$key.matches(/^[A-Za-z0-9_-]{1,350}$/) && newData.isNumber() && newData.val() > 0"
+            }
           },
           "$other": {
             ".validate": false

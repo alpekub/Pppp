@@ -35,6 +35,8 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private DatabaseReference watching;
     private ValueEventListener watch;
+    private ValueEventListener trafficConnection;
+    private long trafficGeneration;
     private String localCode;
     private boolean pending;
     private boolean unlocked = false;
@@ -82,11 +84,16 @@ public class MainActivity extends Activity {
         page.addView(e,new LinearLayout.LayoutParams(-1,dp(54))); return e;
     }
     private void toast(String s) { Toast.makeText(this,s,Toast.LENGTH_LONG).show(); }
-    private void detach() { if (watching != null && watch != null) watching.removeEventListener(watch); watching=null; watch=null; }
+    private void detach() {
+        if(watching!=null && watch!=null) watching.removeEventListener(watch);
+        if(trafficConnection!=null && Cloud.db!=null) Cloud.db.getReference(".info/connected").removeEventListener(trafficConnection);
+        trafficConnection=null; watching=null; watch=null;
+    }
     private void home() {
         detach();
         base("Internet Control", "Управление только с разрешения владельца. Не скрывает приложение и не препятствует локальному выходу.");
         label(ControlService.active ? "Управление активно" : "Управление не активно", 19, INK);
+        if(ControlService.active && localCode==null) localCode=ControlService.activeCode;
         if (ControlService.active && localCode != null && Cloud.db != null)
             button("Открыть текущий сеанс", BLUE, () -> targetScreen(Cloud.db.getReference("sessions").child(localCode),localCode));
         button(prefs.contains("pin") ? "Войти в настройки" : "Создать PIN настройки", BLUE, this::pinDialog);
@@ -211,6 +218,8 @@ public class MainActivity extends Activity {
         TextView status=label("Ожидание запроса…",18,INK);
         Button approve=button("Подтвердить подключение",GREEN,() -> {});
         approve.setEnabled(false);
+        Button traffic=button("Трафик приложений • разрешить доступ",BLUE,()->trafficOwner(ref,code));
+        traffic.setEnabled(false);
         TextView geoStatus=label("Геолокация не передаётся без вашего подтверждения.",15,INK);
         Button share=button("Поделиться текущим местоположением",BLUE,()->{});
         share.setEnabled(false);
@@ -223,11 +232,11 @@ public class MainActivity extends Activity {
         erase.setEnabled(false);
         watching=ref; watch=new ValueEventListener(){
             @Override public void onDataChange(DataSnapshot s){
-                if(!s.exists()){status.setText("Сеанс завершён");approve.setEnabled(false);share.setEnabled(false);erase.setEnabled(false);cancelLocation();return;}
+                if(!s.exists()){status.setText("Сеанс завершён");approve.setEnabled(false);traffic.setEnabled(false);share.setEnabled(false);erase.setEnabled(false);cancelLocation();return;}
                 String join=s.child("join").getValue(String.class), paired=s.child("controller").getValue(String.class);
                 String state=s.child("state").getValue(String.class);
                 if(paired!=null){
-                    status.setText("Подключено • "+state);approve.setEnabled(false);
+                    status.setText("Подключено • "+state);approve.setEnabled(false);traffic.setEnabled(true);
                     String requestId=s.child("locationRequest").child("id").getValue(String.class);
                     Long requestAt=s.child("locationRequest").child("at").getValue(Long.class);
                     String sharedId=s.child("location").child("requestId").getValue(String.class);
@@ -242,10 +251,11 @@ public class MainActivity extends Activity {
                         .setPositiveButton("Поделиться",(d,w)->beginLocation(ref,requestId,requestAt)).show());
                     return;
                 }
+                traffic.setEnabled(false);
                 if(join==null){status.setText("Ожидание запроса…");approve.setEnabled(false);return;}
                 status.setText("Получен запрос. Убедитесь, что это доверенный человек.");approve.setEnabled(true);
                 approve.setOnClickListener(v -> new AlertDialog.Builder(MainActivity.this).setTitle("Подтвердить соединение?")
-                    .setMessage("Разрешить этому контроллеру временно ограничивать интернет в текущем сеансе?")
+                    .setMessage("Разрешить этому контроллеру временно ограничивать интернет в текущем сеансе? Статистика отдельных приложений и управление ими потребуют отдельного подтверждения.")
                     .setNegativeButton("Нет",null).setPositiveButton("Разрешить",(d,w) -> ref.child("controller").setValue(join).addOnSuccessListener(x -> ref.child("state").setValue("ready"))).show());
             }
             @Override public void onCancelled(DatabaseError e){status.setText("Ошибка подключения");}
@@ -270,6 +280,8 @@ public class MainActivity extends Activity {
         Button block=button("Отключить интернет",Color.rgb(165,44,44),()->send(ref,true));
         Button allow=button("Включить интернет",GREEN,()->send(ref,false));
         block.setEnabled(false); allow.setEnabled(false);
+        Button traffic=button("Трафик приложений",BLUE,()->trafficControls(ref));
+        traffic.setEnabled(false);
         TextView geoStatus=label("Местоположение не передано",18,INK);
         Button askGeo=button("Запросить местоположение",BLUE,()->requestLocation(ref));
         Button openMap=button("Открыть точку в Google Maps",GREEN,()->{});
@@ -277,12 +289,12 @@ public class MainActivity extends Activity {
         button("Назад",INK,this::modes);
         watching=ref;watch=new ValueEventListener(){
             @Override public void onDataChange(DataSnapshot s){
-                if(!s.exists()){status.setText("Сеанс завершён");block.setEnabled(false);allow.setEnabled(false);askGeo.setEnabled(false);openMap.setEnabled(false);geoStatus.setText("Местоположение больше недоступно");return;}
+                if(!s.exists()){status.setText("Сеанс завершён");block.setEnabled(false);allow.setEnabled(false);traffic.setEnabled(false);askGeo.setEnabled(false);openMap.setEnabled(false);geoStatus.setText("Местоположение больше недоступно");return;}
                 String paired=s.child("controller").getValue(String.class), state=s.child("state").getValue(String.class);
                 boolean ok=Cloud.auth.getCurrentUser()!=null && Cloud.auth.getCurrentUser().getUid().equals(paired);
                 boolean ready=ok && ("ready".equals(state)||"blocked".equals(state));
                 block.setEnabled(ready && !"blocked".equals(state)); allow.setEnabled(ready);
-                askGeo.setEnabled(ready);
+                askGeo.setEnabled(ready);traffic.setEnabled(ready);
                 DataSnapshot point=s.child("location");
                 Double lat=point.child("latitude").getValue(Double.class), lon=point.child("longitude").getValue(Double.class);
                 Double accuracy=point.child("accuracy").getValue(Double.class);
@@ -302,6 +314,192 @@ public class MainActivity extends Activity {
             @Override public void onCancelled(DatabaseError e){status.setText("Нет связи");block.setEnabled(false);allow.setEnabled(false);askGeo.setEnabled(false);openMap.setEnabled(false);geoStatus.setText("Нет связи");}
         };ref.addValueEventListener(watch);
     }
+    private void trafficOwner(DatabaseReference ref,String code) {
+        detach(); ++trafficGeneration;
+        base("Трафик приложений","Сегодня • Wi-Fi и мобильные данные. Выберите приложения, которыми готовы поделиться в этом сеансе.");
+        final LinearLayout screen=page;
+        button("Назад к сеансу",INK,()->targetScreen(ref,code));
+        button("Отозвать доступ к приложениям",GREEN,()->{
+            ++trafficGeneration;
+            ControlService.approveTraffic(ref,Collections.emptyMap());
+            ref.child("appReport").removeValue().addOnCompleteListener(this,t->
+                toast(t.isSuccessful()?"Доступ отозван, ограничения приложений сняты":"Доступ снят локально; завершите сеанс для удаления отчёта"));
+            trafficOwner(ref,code);
+        });
+        if(!TrafficApps.permission(this)) {
+            label("Для статистики необходимо системное разрешение «Доступ к данным об использовании». Никаких данных без выбора и подтверждения не передаётся.",16,INK);
+            button("Настройки доступа к данным",BLUE,()->{
+                try { startActivity(new Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
+                catch(Exception ex) { toast("Откройте разрешение в системных настройках"); }
+            });
+            button("Проверить разрешение",BLUE,()->trafficOwner(ref,code));
+            return;
+        }
+        button("Обновить статистику",BLUE,()->trafficOwner(ref,code));
+        TextView summary=label("Получаем статистику Android…",16,INK);
+        new Thread(()->{
+            List<TrafficApps.Row> rows;
+            try { rows=TrafficApps.read(getApplicationContext()); }
+            catch(Exception ex) {
+                runOnUiThread(()->{ if(page==screen) summary.setText("Статистика недоступна. Проверьте разрешение Android."); });
+                return;
+            }
+            runOnUiThread(()->{
+                if(page!=screen || isFinishing() || isDestroyed()) return;
+                if(rows.isEmpty()) { summary.setText("Нет доступных пользовательских приложений");return; }
+                summary.setText("Доступно: "+rows.size()+". Отметьте только приложения, доступ к которым разрешаете. Системные приложения не включены.");
+                Map<String,TrafficApps.Row> selected=new LinkedHashMap<>();
+                Button publish=button("Передать выбранные приложения (0)",BLUE,()->{});
+                publish.setEnabled(false);
+                for(TrafficApps.Row row:rows) {
+                    CheckBox check=new CheckBox(this);
+                    check.setTextColor(INK);check.setTextSize(16);
+                    check.setText(row.label+"\nWi-Fi: "+TrafficApps.format(row.wifi)+" · Мобильный: "+TrafficApps.format(row.mobile));
+                    page.addView(check);
+                    check.setPadding(0,dp(7),0,dp(7));
+                    check.setOnCheckedChangeListener((v,checked)->{
+                        if(checked && selected.size()>=100) { check.setChecked(false);toast("Максимум 100 приложений за раз");return; }
+                        if(checked) selected.put(row.key,row);else selected.remove(row.key);
+                        publish.setText("Передать выбранные приложения ("+selected.size()+")");
+                        publish.setEnabled(!selected.isEmpty());
+                    });
+                }
+                publish.setOnClickListener(v->{
+                    Map<String,Object> apps=new LinkedHashMap<>();
+                    Map<String,String> packages=new HashMap<>();
+                    for(TrafficApps.Row row:selected.values()) {
+                        apps.put(row.key,row.payload());packages.put(row.key,row.pkg);
+                    }
+                    if(apps.isEmpty()) return;
+                    new AlertDialog.Builder(this).setTitle("Поделиться статистикой и управлением?")
+                        .setMessage("Управляющий увидит названия "+apps.size()+" выбранных приложений и их расход за сегодня. Он сможет ограничивать их интернет на 1, 3 или 5 минут. Доступ можно отозвать здесь в любой момент; новое предоставление снимает предыдущие ограничения. Отчёт удаляется при завершении сеанса.")
+                        .setNegativeButton("Отмена",null)
+                        .setPositiveButton("Разрешить",(d,w)->{
+                            if(!visible || !ControlService.active || !code.equals(ControlService.activeCode) || !TrafficApps.permission(this)) {
+                                toast("Сеанс или разрешение недоступны");return;
+                            }
+                            final long generation=++trafficGeneration;
+                            publish.setEnabled(false);
+                            ControlService.approveTraffic(ref,Collections.emptyMap());
+                            Map<String,Object> report=new HashMap<>();
+                            report.put("at",ServerValue.TIMESTAMP);report.put("apps",apps);
+                            ref.child("appReport").setValue(report).addOnCompleteListener(this,t->{
+                                if(generation!=trafficGeneration) return;
+                                if(t.isSuccessful() && TrafficApps.permission(this) && ControlService.approveTraffic(ref,packages))
+                                    toast("Разрешение предоставлено. Управляющий может открыть раздел трафика.");
+                                else {
+                                    ControlService.approveTraffic(ref,Collections.emptyMap());
+                                    ref.child("appReport").removeValue();
+                                    toast("Не удалось предоставить доступ. Проверьте сеанс и правила Firebase.");
+                                }
+                                if(page==screen) publish.setEnabled(true);
+                            });
+                        }).show();
+                });
+            });
+        },"traffic-stats").start();
+    }
+
+    private void trafficControls(DatabaseReference ref) {
+        detach();
+        base("Трафик приложений","Статистика передаётся владельцем Realme. Тумблеры показывают последнее подтверждённое состояние.");
+        final LinearLayout screen=page;
+        button("Назад",INK,()->controls(ref));
+        label("Время ограничения",16,INK);
+        Spinner duration=new Spinner(this);
+        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"1 минута","3 минуты","5 минут"});
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        duration.setAdapter(adapter); duration.setSelection(2); page.addView(duration);
+        TextView status=label("Ожидание данных…",17,INK);
+        TextView reportTime=label("",14,Color.DKGRAY);
+        LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);
+        page.addView(list,new LinearLayout.LayoutParams(-1,-2));
+        final DataSnapshot[] latest={null};
+        final boolean[] connected={false};
+        final String[] pendingId={null};
+        final Handler uiHandler=new Handler(Looper.getMainLooper());
+        final Runnable[] render={null};
+        render[0]=()->{
+            if(page!=screen || isFinishing() || isDestroyed()) return;
+            list.removeAllViews();
+            DataSnapshot snap=latest[0];
+            if(snap==null || !snap.exists()) {
+                status.setText(connected[0]?"Сеанс недоступен":"Нет связи");reportTime.setText(""); return;
+            }
+            String paired=snap.child("controller").getValue(String.class);
+            String state=snap.child("state").getValue(String.class);
+            boolean allowed=Cloud.auth.getCurrentUser()!=null && Cloud.auth.getCurrentUser().getUid().equals(paired);
+            if(!allowed) { status.setText("Ожидание согласия владельца");reportTime.setText("");return; }
+            DataSnapshot report=snap.child("appReport"), appState=snap.child("appStatus");
+            String ack=appState.child("id").getValue(String.class);
+            if(pendingId[0]!=null && pendingId[0].equals(ack)) pendingId[0]=null;
+            if(!report.child("apps").hasChildren()) {
+                status.setText("На Realme откройте «Трафик приложений» и передайте выбранные приложения.");
+                reportTime.setText(""); return;
+            }
+            if(!connected[0]) status.setText("Нет связи • управление недоступно");
+            else if("blocked".equals(state)) status.setText("Общий интернет заблокирован. Сначала восстановите его.");
+            else if(pendingId[0]!=null) status.setText("Команда отправлена • ждём подтверждения");
+            else if("rejected".equals(appState.child("result").getValue(String.class))) status.setText("Последняя команда отклонена");
+            else status.setText("Одобрено приложений: "+report.child("apps").getChildrenCount());
+            Long at=report.child("at").getValue(Long.class);
+            reportTime.setText(at==null?"":"Снимок расхода за сегодня · "+java.text.DateFormat.getDateTimeInstance().format(new Date(at)));
+            List<DataSnapshot> rows=new ArrayList<>();
+            for(DataSnapshot app:report.child("apps").getChildren()) rows.add(app);
+            rows.sort((a,b)->Long.compare(trafficTotal(b),trafficTotal(a)));
+            for(DataSnapshot app:rows) {
+                String key=app.getKey(), name=app.child("label").getValue(String.class);
+                Long until=appState.child("until").child(key).getValue(Long.class);
+                boolean blocked=until!=null && until>0;
+                LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(14),dp(9),dp(14),dp(9));card.setBackgroundColor(Color.WHITE);
+                LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.bottomMargin=dp(9);list.addView(card,params);
+                Switch toggle=new Switch(this);toggle.setTextColor(INK);toggle.setTextSize(19);toggle.setText(name==null?"Приложение":name);
+                toggle.setChecked(!blocked);card.addView(toggle);
+                TextView detail=new TextView(this);detail.setTextColor(Color.DKGRAY);detail.setTextSize(14);
+                detail.setText("Wi-Fi: "+TrafficApps.format(app.child("wifi").getValue(Long.class))
+                    +" · Мобильный: "+TrafficApps.format(app.child("mobile").getValue(Long.class))
+                    +"\n"+(blocked?"Ограничение до "+java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(new Date(until)):"Интернет разрешён"));
+                card.addView(detail);
+                toggle.setEnabled(connected[0] && "ready".equals(state) && pendingId[0]==null && key!=null);
+                toggle.setOnCheckedChangeListener((v,on)->{
+                    toggle.setOnCheckedChangeListener(null);
+                    toggle.setChecked(!blocked);
+                    if(!connected[0] || pendingId[0]!=null) return;
+                    int seconds=new int[]{60,180,300}[duration.getSelectedItemPosition()];
+                    String id=UUID.randomUUID().toString();pendingId[0]=id;
+                    Map<String,Object> command=new HashMap<>();
+                    command.put("id",id);command.put("key",key);command.put("block",!on);
+                    command.put("seconds",seconds);command.put("at",ServerValue.TIMESTAMP);
+                    ref.child("appCommand").setValue(command).addOnCompleteListener(this,t->{
+                        if(!t.isSuccessful() && id.equals(pendingId[0])) {
+                            pendingId[0]=null;toast("Команда не передана");render[0].run();
+                        }
+                    });
+                    render[0].run();
+                    uiHandler.postDelayed(()->{
+                        if(id.equals(pendingId[0])) {
+                            pendingId[0]=null;render[0].run();
+                            if(page==screen) toast("Нет подтверждения. Проверьте связь с Realme.");
+                        }
+                    },15000);
+                });
+            }
+        };
+        watching=ref;watch=new ValueEventListener(){
+            @Override public void onDataChange(DataSnapshot s){ latest[0]=s;render[0].run(); }
+            @Override public void onCancelled(DatabaseError e){ latest[0]=null;render[0].run(); }
+        };ref.addValueEventListener(watch);
+        trafficConnection=new ValueEventListener(){
+            @Override public void onDataChange(DataSnapshot s){ connected[0]=Boolean.TRUE.equals(s.getValue(Boolean.class));render[0].run(); }
+            @Override public void onCancelled(DatabaseError e){ connected[0]=false;render[0].run(); }
+        };Cloud.db.getReference(".info/connected").addValueEventListener(trafficConnection);
+    }
+    private long trafficTotal(DataSnapshot row) {
+        Long wifi=row.child("wifi").getValue(Long.class),mobile=row.child("mobile").getValue(Long.class);
+        return Math.max(0,wifi==null?0:wifi)+Math.max(0,mobile==null?0:mobile);
+    }
+
     private void send(DatabaseReference ref,boolean block){
         Map<String,Object> cmd=new HashMap<>(); cmd.put("id",UUID.randomUUID().toString()); cmd.put("block",block);cmd.put("at",ServerValue.TIMESTAMP);
         ref.child("command").setValue(cmd).addOnCompleteListener(this,t->toast(t.isSuccessful()?"Команда отправлена; ожидание подтверждения":"Не удалось передать команду"));
